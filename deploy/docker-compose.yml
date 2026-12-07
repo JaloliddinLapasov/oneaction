@@ -1,0 +1,79 @@
+name: oneaction
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: oneaction
+      POSTGRES_PASSWORD: oneaction
+      POSTGRES_DB: oneaction
+    ports: ["5432:5432"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      # Schema is applied by the API on startup (backend/migrations).
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U oneaction"]
+      interval: 5s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    ports: ["6379:6379"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      retries: 10
+
+  # Optional: run the Go services in containers too (`docker compose --profile app up`).
+  api:
+    profiles: ["app"]
+    build: { context: .., dockerfile: deploy/docker/api.Dockerfile }
+    environment:
+      APP_ENV: production
+      JWT_SECRET: ${JWT_SECRET:-}   # API refuses to start in production without it
+      API_ADDR: ":8080"
+      DATABASE_URL: postgres://oneaction:oneaction@postgres:5432/oneaction?sslmode=disable
+      REDIS_URL: redis://redis:6379/0
+      FRONTEND_URL: ${FRONTEND_URL:-http://localhost:3000}
+      STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+      STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+      STRIPE_PRICE_PRO: ${STRIPE_PRICE_PRO:-}
+      STRIPE_PRICE_BUSINESS: ${STRIPE_PRICE_BUSINESS:-}
+      ADMIN_EMAILS: ${ADMIN_EMAILS:-}
+    ports: ["8080:8080"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  worker:
+    profiles: ["app"]
+    build: { context: .., dockerfile: deploy/docker/worker.Dockerfile }
+    environment:
+      DATABASE_URL: postgres://oneaction:oneaction@postgres:5432/oneaction?sslmode=disable
+      REDIS_URL: redis://redis:6379/0
+      WORKER_CONCURRENCY: "4"
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+      api: { condition: service_started }   # api runs migrations
+
+  # Keeps cves / cve_affected fresh from NVD + CISA KEV every 2 hours.
+  cvesync:
+    profiles: ["app"]
+    build: { context: .., dockerfile: deploy/docker/worker.Dockerfile }
+    entrypoint: ["/cvesync", "-interval", "2h"]
+    environment:
+      DATABASE_URL: postgres://oneaction:oneaction@postgres:5432/oneaction?sslmode=disable
+      NVD_API_KEY: ${NVD_API_KEY:-}
+    read_only: true
+    cap_drop: ["ALL"]
+    security_opt: ["no-new-privileges:true"]
+    depends_on:
+      postgres: { condition: service_healthy }
+      api: { condition: service_started }   # api runs migrations
+
+volumes:
+  pgdata:

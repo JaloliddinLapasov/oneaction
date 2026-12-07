@@ -1,0 +1,11 @@
+# Go
+/bin/
+*.exe
+# Node / Next.js
+node_modules/
+.next/
+out/
+*.tsbuildinfo
+# Env
+.env
+.env.local
